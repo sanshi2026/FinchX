@@ -25,6 +25,54 @@ def test_public_forward(monkeypatch):
     assert FinchX(timeout=7).fupan.jygs_replay_ego('2026-10-30') == ('2026-10-30', 7, marker)
 
 
+def test_public_ai_forward(monkeypatch):
+    marker = object()
+    monkeypatch.setattr(replay_ego, 'jygs_ai_replay_ego', lambda date, timeout: (date, timeout, marker))
+    assert FinchX(timeout=9).fupan.jygs_ai_replay_ego('2026-11-27') == ('2026-11-27', 9, marker)
+
+
+def test_ai_capture_preserves_rows_and_source_date(monkeypatch):
+    items = [{'summary': '原文\u2028摘要', 'stock_code': 'X:000001', 'new_source_key': {'x': 1}},
+             {'price_change': '+9%', 'unknown': None}]
+    body = {'errCode': '0', 'data': {'trade_date': '2026-11-27', 'total': 2, 'items': items,
+                                    'has_more': False, 'page': 1, 'page_size': 50}}
+    record = {'status': 200, 'body': json.dumps(body, ensure_ascii=False)}
+    monkeypatch.setattr(subprocess, 'run', lambda *a, **kw: SimpleNamespace(
+        stdout='FINCHX_RESULT=' + json.dumps(record, ensure_ascii=False), stderr=''))
+    result = replay_ego.jygs_ai_replay_ego('2026-11-28', timeout=3)
+    assert result == {'trade_date': '2026-11-27', 'total': 2, 'items': items}
+
+
+@pytest.mark.parametrize('data', [
+    {'trade_date': '2026-11-27', 'total': 2, 'items': [{'a': 1}], 'has_more': True},
+    {'trade_date': '2026-11-27', 'total': 1, 'items': [], 'has_more': False},
+    {'trade_date': '2026-11-27', 'total': 0, 'items': {}, 'has_more': False},
+])
+def test_ai_incomplete_response_errors(monkeypatch, data):
+    record = {'status': 200, 'body': json.dumps({'errCode': '0', 'data': data})}
+    monkeypatch.setattr(subprocess, 'run', lambda *a, **kw: SimpleNamespace(
+        stdout='FINCHX_RESULT=' + json.dumps(record), stderr=''))
+    with pytest.raises(SourceError, match='列表不完整或结构损坏'):
+        replay_ego.jygs_ai_replay_ego(timeout=2)
+
+
+def test_ai_empty_response_and_login(monkeypatch):
+    for body, error in [
+        ({'errCode': '0', 'data': {'trade_date': '2026-11-27', 'total': 0,
+                                  'items': [], 'has_more': False}}, None),
+        ({'errCode': '1', 'msg': '请先登录后查看AI实时异动'}, '登录失效'),
+    ]:
+        record = {'status': 200, 'body': json.dumps(body, ensure_ascii=False)}
+        monkeypatch.setattr(subprocess, 'run', lambda *a, **kw: SimpleNamespace(
+            stdout='FINCHX_RESULT=' + json.dumps(record, ensure_ascii=False), stderr=''))
+        if error:
+            with pytest.raises(SourceError, match=error):
+                replay_ego.jygs_ai_replay_ego(timeout=2)
+        else:
+            assert replay_ego.jygs_ai_replay_ego(timeout=2) == {
+                'trade_date': '2026-11-27', 'total': 0, 'items': []}
+
+
 def test_capture_and_parser(monkeypatch):
     date = '2026-10-30'
     records = [

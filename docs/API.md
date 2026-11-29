@@ -66,6 +66,7 @@
 - [复盘](#fupan-data)
   - [`fx.fupan.jygs_replay`](#api-fupan-jygs_replay)
   - [`fx.fupan.jygs_replay_ego`](#api-fupan-jygs_replay_ego)
+  - [`fx.fupan.jygs_ai_replay_ego`](#api-fupan-jygs_ai_replay_ego)
 
 - [新闻](#news-data)
   - [`fx.news.agp_list`](#api-news-agp_list)
@@ -105,7 +106,7 @@
 
 `FinchX(timeout=15.0)` 设置每次 HTTP 请求的超时秒数，须为有限正数 `int` 或 `float`；整数参数及 timeout 均不接受布尔值。每次调用重新取数，不缓存；Cookie、API Key 与 SESSION 仅用于当次调用。
 
-`FinchX(use_proxy=False)` 使该实例的 HTTP 请求忽略系统和环境代理；默认 `use_proxy=True` 保持原有代理行为。两个韭研浏览器复盘接口仍使用各自浏览器的网络设置。
+`FinchX(use_proxy=False)` 使该实例的 HTTP 请求忽略系统和环境代理；默认 `use_proxy=True` 保持原有代理行为。韭研公社的浏览器复盘接口使用各自浏览器的网络设置。
 
 参数错误抛出 `ValueError`；来源读取失败或必要数据不可用时抛出 `SourceError` 或 `FinchXError`，均可从 `finchx` 导入，不返回部分数据冒充正常结果。
 
@@ -3515,6 +3516,87 @@ result = fx.fupan.jygs_replay_ego("2026-10-30")
   ]
 }
 ```
+
+<a id="api-fupan-jygs_ai_replay_ego"></a>
+### `fx.fupan.jygs_ai_replay_ego`
+
+获取韭研公社 AI 实时异动列表，保留来源字段及顺序。
+
+来源：[韭研公社异动](https://www.jiuyangongshe.com/action)。
+
+**参数**
+
+| 参数 | 类型 | 是否必需 | 默认值 | 说明 |
+| --- | --- | --- | --- | --- |
+| `date` | `str \| None` | 可选 | `None` | 日期与时刻字符串，格式见[通用约定](#common-conventions)；省略时使用官网当前页面日期。返回中的 `trade_date` 为来源实际日期。 |
+
+**返回：`dict`**
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `trade_date` | `str` | 来源实际返回的日期，`YYYY-MM-DD`。 |
+| `total` | `int` | 来源返回的记录总数。 |
+| `items` | `list[dict]` | 按来源顺序返回的原始记录列表。 |
+| `items[].summary` | `str` | 来源提供的异动摘要原文。 |
+| `items[].price_change` | `int \| float` | 来源涨幅比例，`0.1005` 表示 `10.05%`。 |
+| `items[].board_span_boards` | `int` | 来源记录的连板区间涨停板数。 |
+| `items[].sector_tag` | `str` | 来源提供的板块标签原文。 |
+| `items[].stock_name` | `str` | 来源提供的证券名称原文。 |
+| `items[].generated_at` | `str` | 来源摘要生成时间，保留原始时区与精度。 |
+| `items[].limit_status` | `int` | 来源异动状态码。 |
+| `items[].stock_code` | `str` | 来源证券代码原文，完整保留市场前缀，例如 `BJ920298`。 |
+| `items[].trade_date` | `str` | 来源记录日期原文。 |
+| `items[].board_span_days` | `int` | 来源记录的连板区间天数。 |
+| `items[].last_anomaly_time` | `str` | 来源最近一次异动时间，保留原始时区与精度。 |
+
+表中列出实采字段及其类型。每条记录的字段和值以来源为准，来源新增字段也会随记录返回。
+
+**调用示例**
+
+```python
+from finchx import FinchX
+
+fx = FinchX(timeout=45)
+result = fx.fupan.jygs_ai_replay_ego("2026-11-27")
+```
+
+**真实返回节选**
+
+该次调用返回 2,766 条记录。下例展示其中一条，`summary` 仅展示开头。接口返回完整的来源摘要和记录列表。
+
+```json
+{
+  "trade_date": "2026-11-27",
+  "total": 2766,
+  "items": [
+    {
+      "summary": "宏川智慧获燧原科技S级经销商…",
+      "price_change": 0.1005,
+      "board_span_boards": 1,
+      "sector_tag": "公告",
+      "stock_name": "宏川智慧",
+      "generated_at": "2026-11-27T20:03:57.669012+08:00",
+      "limit_status": 3,
+      "stock_code": "SZ002930",
+      "trade_date": "2026-11-27",
+      "board_span_days": 1,
+      "last_anomaly_time": "2026-11-27T09:25:00+08:00"
+    }
+  ]
+}
+```
+
+当来源当天无记录时，正常返回空列表。2026 年 11 月 28 日的实采结果如下。
+
+```json
+{"trade_date": "2026-11-28", "total": 0, "items": []}
+```
+
+**必要限制**
+
+请先安装并启动 Ego Lite，确保 `ego-browser` 命令可用，并在 Ego Lite 中登录韭研公社。`FinchX(timeout=45)` 设置浏览器启动、页面访问及响应读取共用的总采集预算。
+
+登录失效、超时、响应结构损坏或来源明确表示列表未取全时，抛出 `SourceError`。
 
 <a id="news-data"></a>
 ## 新闻

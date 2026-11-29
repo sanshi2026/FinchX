@@ -16,3 +16,7 @@ class FupanAPI:
     def jygs_replay_ego(self, date: str | None = None) -> dict:
         """通过 Ego 浏览器读取韭研公社题材复盘。"""
         return replay_ego.jygs_replay_ego(date, timeout=self._timeout)
+
+    def jygs_ai_replay_ego(self, date: str | None = None) -> dict:
+        """通过 Ego 浏览器读取韭研公社 AI 实时异动列表。"""
+        return replay_ego.jygs_ai_replay_ego(date, timeout=self._timeout)

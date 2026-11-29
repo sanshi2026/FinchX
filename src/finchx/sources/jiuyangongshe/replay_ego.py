@@ -57,6 +57,47 @@ await task.finish({keep:[]});
 }
 '''
 
+_AI_SCRIPT = r'''
+const input = INPUT;
+const deadline = Date.now() + input.timeout * 1000;
+const remaining = () => { const n = deadline - Date.now(); if (n <= 0) throw new Error('timeout'); return n; };
+const task = await taskSpace(input.name);
+const page = task.page('p1');
+try {
+await page.cdp('Network.enable', {}, {timeout: remaining()});
+await page.goto(input.url, {timeout: remaining()});
+await page.waitForFunction(() => Boolean(window.$nuxt && window.$nuxt._isMounted), undefined, {timeout: remaining()});
+await page.click('text="AI实时异动" >> nth=0', {timeout: remaining()});
+let record;
+while (remaining() > 0) {
+  for (const event of await page.events()) {
+    const p = event.params;
+    if (event.method === 'Network.requestWillBeSent' && p.request.method === 'POST' && p.request.url.split('?')[0] === input.endpoint) {
+      record = {id:p.requestId, status:null};
+    } else if (record && p.requestId === record.id && event.method === 'Network.responseReceived') {
+      record.status = p.response.status;
+    } else if (record && p.requestId === record.id && event.method === 'Network.loadingFailed') {
+      throw new Error('request failed');
+    } else if (record && p.requestId === record.id && event.method === 'Network.loadingFinished') {
+      const body = await page.cdp('Network.getResponseBody', {requestId:record.id}, {timeout: remaining()});
+      record.body = body.base64Encoded ? Buffer.from(body.body, 'base64').toString('utf8') : body.body;
+      break;
+    }
+  }
+  if (record && record.body !== undefined) break;
+  await page.waitForTimeout(Math.min(100, remaining()));
+}
+if (!record || record.body === undefined) throw new Error('response missing');
+console.log('FINCHX_RESULT=' + JSON.stringify(record));
+await task.finish({keep:[]});
+} catch (error) {
+  if (!/control|inactive|unassigned|delegated|EGO_TASK_SPACE/i.test(String(error))) {
+    try { await page.close(); } catch {}
+  }
+  throw error;
+}
+'''
+
 
 def _capture(url: str, timeout: float):
     payload = {"url": url, "api": replay._API, "timeout": timeout,
@@ -111,3 +152,53 @@ def jygs_replay_ego(date: str | None = None, *, timeout: float) -> dict:
     if field_date != actual or actual > count_date or (date is not None and count_date > date):
         raise SourceError(replay.SOURCE, "官网 count-pc 与 field 请求日期未关联同一次复盘")
     return replay._parse_replay(count, field, date)
+
+
+def jygs_ai_replay_ego(date: str | None = None, *, timeout: float) -> dict:
+    """读取韭研公社 AI 实时异动完整列表。"""
+    if date is not None:
+        date = parse_date_parameter(date, "date").isoformat()
+    seconds = validate_timeout(timeout)
+    url = replay._ORIGIN + "/action" + (f"/{date}" if date is not None else "")
+    endpoint = replay._API + "ai-anomaly/all"
+    payload = {"url": url, "endpoint": endpoint, "timeout": seconds,
+               "name": "FinchX AI replay " + uuid.uuid4().hex}
+    script = _AI_SCRIPT.replace("INPUT", json.dumps(payload, ensure_ascii=True), 1)
+    try:
+        result = subprocess.run(["ego-browser", "nodejs"], input=script, text=True, encoding="utf-8",
+                                capture_output=True, timeout=seconds + 2, check=True)
+        line = next(line for line in (result.stdout + "\n" + result.stderr).split("\n")
+                    if line.startswith("FINCHX_RESULT="))
+        record = json.loads(line.partition("=")[2])
+        if not isinstance(record, dict):
+            raise ValueError
+        if not 200 <= record.get("status", 0) < 300:
+            raise SourceError(replay.SOURCE, f"官网 AI 实时异动请求失败（HTTP {record.get('status')}）")
+        document = json.loads(record["body"])
+        if not isinstance(document, dict):
+            raise ValueError
+        if str(document.get("errCode")) == "1":
+            raise SourceError(replay.SOURCE, "Ego 登录失效，请在 Ego Lite 登录韭研公社")
+        data = document.get("data")
+        if str(document.get("errCode")) != "0" or not isinstance(data, dict):
+            raise ValueError
+        items, total = data.get("items"), data.get("total")
+        trade_date = data.get("trade_date")
+        if (not isinstance(items, list) or type(total) is not int or total < 0
+                or not isinstance(trade_date, str) or not trade_date
+                or data.get("has_more") is True or total > len(items)):
+            raise SourceError(replay.SOURCE, "官网 AI 实时异动列表不完整或结构损坏")
+        actual_date = replay._source_date(trade_date, "AI 实时异动.trade_date")
+        return {"trade_date": actual_date, "total": total, "items": items}
+    except SourceError:
+        raise
+    except FileNotFoundError:
+        raise SourceError(replay.SOURCE, "未找到 ego-browser，请先安装并启动 Ego Lite") from None
+    except subprocess.TimeoutExpired:
+        raise SourceError(replay.SOURCE, "Ego 官网 AI 实时异动采集超时") from None
+    except subprocess.CalledProcessError as error:
+        if "timeout" in (error.stderr or "").lower():
+            raise SourceError(replay.SOURCE, "Ego 官网 AI 实时异动采集超时") from None
+        raise SourceError(replay.SOURCE, "Ego 官网 AI 实时异动采集失败，请检查浏览器登录状态和连接") from None
+    except (StopIteration, ValueError, TypeError, KeyError, json.JSONDecodeError):
+        raise SourceError(replay.SOURCE, "Ego 官网 AI 实时异动采集失败，请检查浏览器登录状态和连接") from None
