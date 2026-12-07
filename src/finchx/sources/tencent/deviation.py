@@ -13,7 +13,7 @@ from finchx._common.proxy import warning_stacklevel
 from finchx._common.convert import parse_date_parameter, resolve_code, to_decimal, validate_timeout
 from finchx._common.deviation import PRICE_BASIS, calculate_window
 from finchx._common.errors import SourceError
-from finchx._common.http import get_text
+from finchx._common.http import DEFAULT_HEADERS, get_json, get_text
 from finchx.sources.tencent import company, klines, quote
 
 _ISO_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
@@ -23,7 +23,9 @@ _BENCHMARKS = {
     "68": ("star", "000688", "sh", "科创50"),
     "00": ("szse_main_board", "399107", "sz", "深证A指"),
     "30": ("chinext", "399102", "sz", "创业板综"),
+    "92": ("bse", "899050", "bj", "北证50"),
 }
+_THRESHOLDS = {"92": {10: 150, 30: 300}}
 
 
 def _fail(reason: str) -> None:
@@ -86,9 +88,9 @@ def _latest_pair(
 ) -> tuple[tuple[dict, datetime], tuple[dict, datetime]]:
     index = initial
     for attempt in range(2):
-        stock = _quote_input(quote.quote_snapshot(code, timeout=timeout), code, exchange)
+        stock = _quote_input(quote.quote_snapshot(code, timeout=timeout, **({"allow_bse": True} if code.startswith("920") else {})), code, exchange)
         checked = _quote_input(
-            quote.quote_snapshot(benchmark_code, kind="index", timeout=timeout),
+            quote.quote_snapshot(benchmark_code, kind="index", timeout=timeout, **({"allow_bse": True} if code.startswith("920") else {})),
             benchmark_code, benchmark_exchange,
         )
         if stock[1].date() == index[1].date() == checked[1].date():
@@ -153,6 +155,27 @@ def _prices(
 
 def _listing_date(code: str, *, timeout: float) -> date:
     """请求指定代码的简况，只解析上市日，不执行无关业务块。"""
+    if code.startswith("920"):
+        params = {
+            "reportName": "RPT_F10_BASIC_ORGINFO",
+            "columns": "SECURITY_CODE,LISTING_DATE",
+            "filter": f'(SECURITY_CODE="{code}")',
+            "pageSize": 5, "pageNumber": 1, "source": "WEB", "client": "WEB",
+        }
+        payload = get_json(
+            "https://datacenter-web.eastmoney.com/api/data/v1/get?" + urlencode(params),
+            timeout=timeout, headers={**DEFAULT_HEADERS, "Referer": "https://data.eastmoney.com/"}, source="eastmoney",
+        )
+        rows = payload.get("result", {}).get("data") if isinstance(payload, dict) and isinstance(payload.get("result"), dict) else None
+        if not isinstance(rows, list):
+            _fail("北交所上市边界响应缺少数据列表")
+        matches = [row for row in rows if isinstance(row, dict) and row.get("SECURITY_CODE") == code]
+        if len(matches) != 1:
+            _fail("北交所上市边界未唯一匹配请求证券")
+        try:
+            return parse_date_parameter(matches[0].get("LISTING_DATE"), "eastmoney.LISTING_DATE")
+        except ValueError:
+            _fail("北交所上市日期无效")
     symbol = resolve_code(code)
     params = {"code": symbol, "app": "official_website"}
     data = company._decode(get_text(
@@ -184,7 +207,7 @@ def deviation(
     reset_date: str | None = None,
 ) -> dict:
     """一次调用取齐必要价格；缺口推定须有真实锚点，损坏仍整次失败。"""
-    symbol = resolve_code(code)
+    symbol = resolve_code(code, allow_bse=True)
     if (not isinstance(windows, (tuple, list)) or not windows
             or any(type(item) is not int or item not in (10, 30) for item in windows)
             or len(set(windows)) != len(windows)):
@@ -194,7 +217,7 @@ def deviation(
     seconds = validate_timeout(timeout)
     board, benchmark_code, benchmark_exchange, benchmark_name = _BENCHMARKS[code[:2]]
     index_quote = _quote_input(
-        quote.quote_snapshot(benchmark_code, kind="index", timeout=seconds),
+        quote.quote_snapshot(benchmark_code, kind="index", timeout=seconds, **({"allow_bse": True} if code.startswith("920") else {})),
         benchmark_code, benchmark_exchange,
     )
     latest = index_quote[1].date()
@@ -262,17 +285,17 @@ def deviation(
     history_start = required[0]
     trading_dates = set(sessions)
     stock_rows, actual_adjustment = klines._ohlcv_with_basis(
-        code, history_start, observed, "qfq", timeout=seconds,
+        code, history_start, observed, "qfq", timeout=seconds, **({"allow_bse": True} if code.startswith("920") else {}),
     )
     stock = _prices(stock_rows, "stock", history_start, observed, trading_dates)
     benchmark = _prices(klines.ohlcv(
-        benchmark_code, history_start, observed, kind="index", timeout=seconds,
+        benchmark_code, history_start, observed, kind="index", timeout=seconds, **({"allow_bse": True} if code.startswith("920") else {}),
     ), "benchmark", history_start, observed, trading_dates)
     # 原请求边界可能落在停牌段里；最多一次扩至同份日历已验证的边界。
     # 扩取后整份替换，并采用该份实际口径，避免拼接不同价格尺度。
     if history_start not in stock or live and actual_adjustment == "qfq" and not any(day < observed for day in stock):
         stock_rows, actual_adjustment = klines._ohlcv_with_basis(
-            code, start, observed, "qfq", timeout=seconds,
+            code, start, observed, "qfq", timeout=seconds, **({"allow_bse": True} if code.startswith("920") else {}),
         )
         stock = _prices(stock_rows, "stock", start, observed, trading_dates)
     scale = Decimal(1)
@@ -300,7 +323,7 @@ def deviation(
         stock_price, benchmark_level = stock[observed], benchmark[observed]
         if actual_adjustment == "qfq":
             raw = _prices(klines.ohlcv(
-                code, observed, observed, timeout=seconds,
+                code, observed, observed, timeout=seconds, **({"allow_bse": True} if code.startswith("920") else {}),
             ), "stock_raw", observed, observed, trading_dates)
             if observed not in raw:
                 _fail("历史观察日缺少不复权价格锚点")
@@ -350,6 +373,7 @@ def deviation(
             stock_time=stock_time, benchmark_time=benchmark_time,
             first_baselines=first_baselines, inferred_halt_dates=inferred,
             reset_truncated=truncated, reset_not_started=not_started,
+            threshold_percent=_THRESHOLDS.get(code[:2], {}).get(window),
         ))
     inferred = sorted({day for row in rows for day in row["inferred_halt_dates"]})
     result = {

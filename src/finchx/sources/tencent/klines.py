@@ -86,10 +86,10 @@ def _bar(raw: Any) -> tuple[date, dict[str, Any]]:
 
 def _ohlcv_with_basis(
     code: str, start_date: date | str, end_date: date | str, adjustment: str | None = None,
-    *, kind: str = "stock", timeout: float,
+    *, kind: str = "stock", timeout: float, allow_bse: bool = False,
 ) -> tuple[list[dict[str, Any]], str | None]:
     """返回首尾包含的日 K 线；不足一页或空页表示来源已耗尽。"""
-    symbol = resolve_code(code, kind)
+    symbol = resolve_code(code, kind, allow_bse=allow_bse)
     start = parse_date_parameter(start_date, "start_date", allow_date_object=True)
     end = parse_date_parameter(end_date, "end_date", allow_date_object=True)
     if start > end:
@@ -144,11 +144,11 @@ def _warn_raw_fallback(*, stacklevel: int) -> None:
 
 def ohlcv(
     code: str, start_date: date | str, end_date: date | str, adjustment: str | None = None,
-    *, kind: str = "stock", timeout: float,
+    *, kind: str = "stock", timeout: float, allow_bse: bool = False,
 ) -> list[dict[str, Any]]:
     """返回日 K 线；仅前复权序列缺键时兼容同份不复权序列并提示。"""
     rows, actual_adjustment = _ohlcv_with_basis(
-        code, start_date, end_date, adjustment, kind=kind, timeout=timeout,
+        code, start_date, end_date, adjustment, kind=kind, timeout=timeout, allow_bse=allow_bse,
     )
     if adjustment == "qfq" and actual_adjustment is None:
         _warn_raw_fallback(stacklevel=4)

@@ -2992,7 +2992,7 @@ fx.regulation.abnormal_counts()
 
 | 参数 | 类型 | 是否必需 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- |
-| `code` | `str` | 必需 | — | 六位 ASCII 数字字符串，支持沪市 60/68、深市 00/30 开头的股票代码。 |
+| `code` | `str` | 必需 | — | 六位 ASCII 数字字符串，支持沪市 60/68、深市 00/30，以及北交所现行 920 开头股票代码。 |
 | `windows` | `list[int] \| tuple[int, ...]` | 可选 | `(10, 30)` | 非空 list/tuple，只允许非布尔整数 10、30，不得重复；保留输入顺序。 |
 | `end_date` | `str \| None` | 可选 | `None` | 日期与时刻字符串，格式见[通用约定](#common-conventions)；按真实日历回落到不晚于该自然日的最后交易日。省略时由来源最新有效观察日期确定。 |
 | `reset_date` | `str \| None` | 可选，仅限关键字传入 | `None` | 首个重新累计的市场交易日；支持通用约定的六种日期与时刻字符串，验证完整时刻后取日期，不接受 date/datetime 对象。必须由真实日历确认是交易日，不自动休市回落；非交易日为 ValueError，日历损坏或必要输入不可用为 SourceError。 |
@@ -3004,8 +3004,8 @@ fx.regulation.abnormal_counts()
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
 | `code` | `str` | 股票代码。 |
-| `exchange` | `str` | 股票交易所，sh 或 sz。 |
-| `board` | `str` | sse_main_board、star、szse_main_board 或 chinext。 |
+| `exchange` | `str` | 股票交易所，sh、sz 或 bj。 |
+| `board` | `str` | sse_main_board、star、szse_main_board、chinext 或 bse。 |
 | `end_date` | `str` | 实际观察交易日，`YYYY-MM-DD`。 |
 | `benchmark` | `dict` | 本次计算的板块基准指数。 |
 | `price_basis` | `str` | `qfq_stock_anchored_to_price_date__raw_index`：股票前复权序列锚定到实际终值价格尺度；`raw_stock__raw_index`：实际采用来源不复权股票序列；指数均不复权。 |
@@ -3049,7 +3049,7 @@ fx.regulation.abnormal_counts()
 | `stock_change_percent` | `float \| None` | 选中区间股票涨跌幅，百分点。 |
 | `benchmark_change_percent` | `float \| None` | 选中区间指数涨跌幅，百分点。 |
 | `deviation_percent` | `float \| None` | 股票涨跌幅减指数涨跌幅的最大值，百分点，可负。 |
-| `threshold_percent` | `int` | 10 日为 100，30 日为 200，百分点。 |
+| `threshold_percent` | `int` | 沪深 10 日为 100、30 日为 200；北交所 10 日为 150、30 日为 300，百分点。 |
 | `theoretical_trigger_price` | `float` | 由选中区间基准计算的未进位理论上方触发价，元/股。 |
 | `trigger_price` | `float` | theoretical_trigger_price 向上进位到 0.01 元，元/股。 |
 | `remaining_change_percent` | `float` | `(trigger_price / stock_price - 1) × 100`，百分点，可负或为零。 |
@@ -3143,7 +3143,7 @@ fx.regulation.deviation(
 
 **必要限制**
 
-基准分别为沪市主板上证 A 指 `000002`、科创板科创 50 `000688`、深市主板深证 A 指 `399107`、创业板创业板综 `399102`。next_session 仅将统计边界移到下一交易日，不预测股价。
+基准分别为沪市主板上证 A 指 `000002`、科创板科创 50 `000688`、深市主板深证 A 指 `399107`、创业板创业板综 `399102`，以及北交所北证 50 `899050`。next_session 仅将统计边界移到下一交易日，不预测股价。北交所现行规则自 2026-07-06 起适用 10 日 150 个百分点、30 日 300 个百分点上行阈值；该阈值用于两个场景及 reset_date 重算场景，历史日期仍按现行参数模型计算，不表示当时的交易所认定。
 
 历史观察日使用实际日线，股票前复权价格按终值价格尺度锚定；来源最新观察日使用同日有效报价。每个场景选择最大偏离区间，偏离值相同时取最早基准日期，再由该区间计算上方触发价。window_start_price 是窗口起点当日价格，与 stock_baseline_price 不同。
 
@@ -3151,17 +3151,17 @@ fx.regulation.deviation(
 
 `coverage_status` 有四种取值：`complete` 表示历史完整；`short_history` 表示由来源上市日期确认的历史不足；`halt_inferred_from_missing_kline` 表示股票日线内部缺口被推定为停牌；`short_history_and_halt_inferred_from_missing_kline` 表示后两种情况同时存在。顶层汇总所有返回场景的状态，各场景单独标记。
 
-`window_status` 的 `complete` 表示可用统计日数足够；不足时按原因返回 `partial_short_history`、`partial_after_inferred_halt` 或 `partial_short_history_and_inferred_halt`。仅因 reset_date 截短而不足时为 `partial_after_reset`；尚未开始的次一交易日重算场景为 `reset_not_started`。若上市历史不足或推定停牌原因同时适用，优先保留原有不足状态；reset_date 不改变 coverage_status 的来源历史覆盖含义。current 的完整统计日数为 N，next_session 为 N−1 个已观察日；阈值仍为 10 日 100 个百分点、30 日 200 个百分点，不随不足而降低。
+`window_status` 的 `complete` 表示可用统计日数足够；不足时按原因返回 `partial_short_history`、`partial_after_inferred_halt` 或 `partial_short_history_and_inferred_halt`。仅因 reset_date 截短而不足时为 `partial_after_reset`；尚未开始的次一交易日重算场景为 `reset_not_started`。若上市历史不足或推定停牌原因同时适用，优先保留原有不足状态；reset_date 不改变 coverage_status 的来源历史覆盖含义。current 的完整统计日数为 N，next_session 为 N−1 个已观察日；沪深阈值为 10 日 100 个百分点、30 日 200 个百分点，北交所现行阈值为 10 日 150 个百分点、30 日 300 个百分点，不随不足而降低。
 
 `reset_date` 由调用方指定，本接口不读取严重异动名单或公告，也不自动决定公告后的重新累计日。不传或传 None 保持原有滚动计算及请求流程。每个场景按自己的 target_date 判断重算是否生效：current 为观察日，next_session 为真实次一交易日。已生效的起点只有晚于该场景普通窗口首统计日时才截短统计段，统计日不得早于 reset_date，并保留起点前一市场交易日作为真实价格基准；较老起点随窗口滚动退出后不再影响结果。重新累计首日有两个真实价格点时可算一个已观察统计日；仍从同一最大偏离区间计算触发价，平手取最早基准，阈值保持不变。若基准股票价格缺失，沿既有有限扩取与推定停牌规则寻找最后实际股票收盘价，指数基准仍取相应前一市场交易日。
 
-当 reset_date 恰为次一交易日时，current 保持原样；next_session 返回 reset_not_started，available_trading_days 与 trading_days 均为 0，price_date 为真实观察日，target_date 与 start_date 为 reset_date。股票和指数终值、两个基准日期及基准价均采用真实观察日值；window_start_price、stock_change_percent、benchmark_change_percent、deviation_percent 均为 None。沿指数保持观察日水平的条件模型，10 日、30 日理论触发价分别为观察股票价的 2 倍、3 倍，向上取分，remaining_change_percent 相对观察股票价计算；这不是未来价格或已发生收益。reset_date 晚于次一交易日时，两场景均未生效，保持原滚动结果。返回仍为九个顶层字段与每场景二十八个字段，不另返回 reset_date。
+当 reset_date 恰为次一交易日时，current 保持原样；next_session 返回 reset_not_started，available_trading_days 与 trading_days 均为 0，price_date 为真实观察日，target_date 与 start_date 为 reset_date。股票和指数终值、两个基准日期及基准价均采用真实观察日值；window_start_price、stock_change_percent、benchmark_change_percent、deviation_percent 均为 None。沿指数保持观察日水平的条件模型，沪深 10 日、30 日理论触发价分别为观察股票价的 2 倍、3 倍；北交所分别为 2.5 倍、4 倍。触发价向上取分，remaining_change_percent 相对观察股票价计算；这不是未来价格或已发生收益。reset_date 晚于次一交易日时，两场景均未生效，保持原滚动结果。返回仍为九个顶层字段与每场景二十八个字段，不另返回 reset_date。
 
 重新累计仍须具备必要的统计日价格和真实基准，必要输入不可用时明确报错。重算前已无用途的旧缺价不算作本场景停牌，也不触发停牌提示；实际返回的来源行若损坏，仍整次失败。
 
 只将有前后真实股票价格括住的交易日日线缺口推定为停牌，不填充缺失日线；多次缺口全部记录，只在最后一次推定停牌后的连续交易段内选择最大偏离区间。复牌首日起的区间用停牌前最后一次股票收盘价与复牌前一市场交易日的指数收盘点位作为不同日期的基准；采用前复权时继续按实际终值尺度调整，采用不复权时保持来源价格尺度。其他候选区间的两个基准日期相同。正常与上市短历史场景至少需要两个价格点；复牌首日有真实停牌前股票基准、复牌前指数基准及当日终值时，允许计算一个统计日的收益。
 
-普通调用仍只读取所需窗口；当缺口可能跨过窗口起点或前复权报价缺少桥接基准时，在同次已取得的日历范围内有限补取股票日线。扩取整份替换，并采用最后使用响应的实际复权口径，不混拼价格尺度。上市日期只读取指定代码公司简况中的合法上市日，不依赖行业对比数据；首条日线与上市日前缀仍严格核对。不能找到真实基准、观察日缺少有效价格、指数缺日或必要输入损坏时，整次抛出 SourceError；未知前缀不足不能当作新上市，也不能直接当作停牌。
+普通调用仍只读取所需窗口；当缺口可能跨过窗口起点或前复权报价缺少桥接基准时，在同次已取得的日历范围内有限补取股票日线。扩取整份替换，并采用最后使用响应的实际复权口径，不混拼价格尺度。上市日期只读取指定代码的来源上市日，不依赖行业对比数据；沪深读取腾讯公司简况，北交所 920 股票从东方财富按证券代码精确读取 `LISTING_DATE`，仅在需要核验历史前缀时请求。首条日线与上市日前缀仍严格核对。不能找到真实基准、观察日缺少有效价格、指数缺日或必要输入损坏时，整次抛出 SourceError；未知前缀不足不能当作新上市，也不能直接当作停牌。
 
 只在整次计算成功后，针对推定停牌发出一条中文 `UserWarning`（Python 标准用户警告），说明推定日期、受影响的窗口和场景及可用统计日数，并明确尚未核对交易所停牌公告。警告遵循 Python 的过滤设置；无推定停牌时不发此警告。空的 inferred_halt_dates 仅表示未推定出停牌，不代表官方确认无停牌。
 

@@ -47,9 +47,9 @@ def _identity(symbol: str, fields: list[str]) -> dict[str, Any]:
     return {"code": symbol[2:], "exchange": symbol[:2], "name": fields[1] or None, "time": source_time}
 
 
-def quote_snapshot(code: str, *, kind: str = "stock", timeout: float) -> dict[str, Any]:
+def quote_snapshot(code: str, *, kind: str = "stock", timeout: float, allow_bse: bool = False) -> dict[str, Any]:
     """读取股票或已验证指数的实时行情；金额元、成交量股。"""
-    symbol = resolve_code(code, kind)
+    symbol = resolve_code(code, kind, allow_bse=allow_bse)
     seconds = validate_timeout(timeout)
     fields = _fields(symbol, timeout=seconds, minimum=58)
     row = _identity(symbol, fields)

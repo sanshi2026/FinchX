@@ -19,6 +19,7 @@ def calculate_window(
     inferred_halt_dates: tuple[date, ...] = (),
     reset_truncated: bool = False,
     reset_not_started: bool = False,
+    threshold_percent: int | None = None,
 ) -> dict:
     """连续统计段；复牌首日允许股票与指数使用各自的真实基准日。"""
     if len(sessions) < 2 and not reset_not_started:
@@ -46,7 +47,8 @@ def calculate_window(
             sb, ib = stock[stock_base] * scale, benchmark[index_base]
             sr, ir = stock_price / sb - 1, benchmark_level / ib - 1
             maximum = (sr - ir, 1, sb, ib, sr, ir, stock_base, index_base)
-        threshold = Decimal(1 if window_days == 10 else 2)
+        threshold_points = threshold_percent if threshold_percent is not None else (100 if window_days == 10 else 200)
+        threshold = Decimal(threshold_points) / 100
         theoretical = maximum[2] * (threshold + benchmark_level / maximum[3])
         if not theoretical.is_finite() or theoretical <= 0:
             raise SourceError("deviation", "理论触发价不是有限正数")
@@ -97,7 +99,7 @@ def calculate_window(
             "stock_change_percent": None if reset_not_started else number(maximum[4] * 100, "stock_change_percent"),
             "benchmark_change_percent": None if reset_not_started else number(maximum[5] * 100, "benchmark_change_percent"),
             "deviation_percent": None if reset_not_started else number(maximum[0] * 100, "deviation_percent"),
-            "threshold_percent": 100 if window_days == 10 else 200,
+            "threshold_percent": threshold_points,
             "theoretical_trigger_price": number(theoretical, "theoretical_trigger_price"),
             "trigger_price": number(rounded, "trigger_price"),
             "remaining_change_percent": number((rounded / stock_price - 1) * 100, "remaining_change_percent"),

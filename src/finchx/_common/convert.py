@@ -62,18 +62,20 @@ _INDEX_EXCHANGES = {
 }
 
 
-def resolve_code(code: str, kind: str = "stock") -> str:
+def resolve_code(code: str, kind: str = "stock", *, allow_bse: bool = False) -> str:
     """将已确认支持的六位代码转换为腾讯的带交易所代码。"""
     if not isinstance(code, str) or not _CODE.fullmatch(code):
         raise ValueError("code 必须是六位 ASCII 数字字符串")
     if not isinstance(kind, str) or kind not in {"stock", "index"}:
         raise ValueError("kind 必须是 stock 或 index")
     if kind == "index":
-        exchange = _INDEX_EXCHANGES.get(code)
+        exchange = "bj" if allow_bse and code == "899050" else _INDEX_EXCHANGES.get(code)
     elif code.startswith(("60", "68")):
         exchange = "sh"
     elif code.startswith(("00", "30")):
         exchange = "sz"
+    elif allow_bse and code.startswith("920"):
+        exchange = "bj"
     else:
         exchange = None
     if exchange is None:

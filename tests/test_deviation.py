@@ -10,6 +10,7 @@ import pytest
 
 from finchx import FinchX, SourceError
 from finchx._common.deviation import calculate_window
+from finchx._common.convert import resolve_code
 
 TOP = {'code', 'exchange', 'board', 'end_date', 'benchmark', 'price_basis', 'coverage_status', 'inferred_halt_dates', 'windows'}
 SCENE = {'window_days', 'scenario', 'price_date', 'target_date', 'available_trading_days', 'window_status', 'coverage_status', 'stock_price', 'benchmark_level', 'stock_price_type', 'benchmark_value_type', 'stock_time', 'benchmark_time', 'start_date', 'stock_baseline_date', 'benchmark_baseline_date', 'inferred_halt_dates', 'trading_days', 'stock_baseline_price', 'window_start_price', 'benchmark_baseline_level', 'stock_change_percent', 'benchmark_change_percent', 'deviation_percent', 'threshold_percent', 'theoretical_trigger_price', 'trigger_price', 'remaining_change_percent'}
@@ -24,6 +25,35 @@ def math_window(stock_values, index_values, *, scenario='current', window=10, sc
         stock_price=Decimal(str(terminal)) if terminal is not None else stock[sessions[-1]] * Decimal(scale),
         benchmark_level=index[sessions[-1]], scale=Decimal(scale), coverage_status='complete',
         stock_time=None, benchmark_time=None)
+
+
+@pytest.mark.parametrize(('window', 'threshold'), [(10, 150), (30, 300)])
+@pytest.mark.parametrize('scenario', ['current', 'next_session'])
+def test_bse_threshold_is_used_for_each_scenario(window, threshold, scenario):
+    sessions = [date(2026, 1, 1), date(2026, 1, 2)]
+    row = calculate_window(
+        {sessions[0]: Decimal('10'), sessions[1]: Decimal('20')},
+        {sessions[0]: Decimal('100'), sessions[1]: Decimal('100')},
+        sessions, window_days=window, scenario=scenario,
+        target_date=sessions[-1] + timedelta(days=scenario == 'next_session'),
+        stock_price=Decimal('20'), benchmark_level=Decimal('100'), scale=Decimal(1),
+        coverage_status='short_history', stock_time=None, benchmark_time=None,
+        threshold_percent=threshold,
+    )
+    assert row['threshold_percent'] == threshold
+    assert row['theoretical_trigger_price'] == (10 * (1 + threshold / 100))
+
+
+def test_deviation_resolver_accepts_only_current_bse_stock_and_benchmark_codes():
+    with pytest.raises(ValueError):
+        resolve_code('920092')
+    assert resolve_code('920092', allow_bse=True) == 'bj920092'
+    with pytest.raises(ValueError):
+        resolve_code('899050', kind='index')
+    assert resolve_code('899050', kind='index', allow_bse=True) == 'bj899050'
+    for code in ('837092', '921001'):
+        with pytest.raises(ValueError):
+            resolve_code(code, allow_bse=True)
 
 
 @pytest.mark.parametrize('scenario', ['current', 'next_session'])
