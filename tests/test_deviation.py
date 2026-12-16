@@ -154,8 +154,8 @@ def test_latest_single_day_winner_start_price_is_quote_not_stale_daily_bar():
 
 def serve(monkeypatch):
     """明确模拟连续交易日与来源业务输出，不作为文档真实示例。"""
+    from finchx.sources.szse import calendar as szse_calendar
     from finchx.sources.tencent import deviation as source
-    from finchx.api.reference import ReferenceAPI
     days = [date(2026, 8, 1) + timedelta(days=i) for i in range(69)]
     state = {'calls': [], 'qfq': [{'date': day.isoformat(), 'close': 10 + i} for i, day in enumerate(days)],
         'index': [{'date': day.isoformat(), 'close': 100} for day in days],
@@ -174,8 +174,8 @@ def serve(monkeypatch):
             for row in result:
                 row['close'] *= 2
         return result
-    def calendar(self, start, end, *, source='auto'):
-        state['calls'].append(('calendar', start, end, self._timeout))
+    def calendar(start, end, *, timeout):
+        state['calls'].append(('calendar', start, end, timeout))
         rows = [{'date': (start + timedelta(days=i)).isoformat(), 'is_trading_day': True} for i in range((end-start).days+1)]
         if state['calendar_change']:
             state['calendar_change'](rows)
@@ -189,8 +189,87 @@ def serve(monkeypatch):
         klines(*args, **kwargs), state['actual_adjustment'],
     ))
     monkeypatch.setattr(source, '_listing_date', listing)
-    monkeypatch.setattr(ReferenceAPI, 'trading_calendar', calendar)
+    monkeypatch.setattr(szse_calendar, 'trading_calendar', calendar)
     return state
+
+
+def test_deviation_batch_reuses_index_history_but_keeps_quotes_fresh(monkeypatch):
+    state = serve(monkeypatch)
+    api = FinchX().regulation
+    expected = api.deviation('600519', windows=(10,), end_date='2026-09-30')
+    state['calls'].clear()
+    with api.deviation_batch():
+        first = api.deviation('600519', windows=(10,), end_date='2026-09-30')
+        second = api.deviation('600519', windows=(10,), end_date='2026-09-30')
+    assert first == second == expected
+    assert len([call for call in state['calls'] if call[0] == 'daily' and call[2] == 'index']) == 1
+    assert len([call for call in state['calls'] if call[0] == 'daily' and call[2] == 'stock']) == 4
+    assert len([call for call in state['calls'] if call[0] == 'quote']) == 2
+    with api.deviation_batch():
+        assert api.deviation('600519', windows=(10,), end_date='2026-09-30') == expected
+    assert len([call for call in state['calls'] if call[0] == 'daily' and call[2] == 'index']) == 2
+
+
+def test_deviation_batch_reuses_wide_calendar_and_historical_index_for_narrow_request(monkeypatch):
+    state = serve(monkeypatch)
+    api = FinchX().regulation
+    expected = api.deviation('600519', windows=(10,), end_date='2026-09-29', reset_date='2026-09-24')
+    state['calls'].clear()
+    with api.deviation_batch():
+        api.deviation('600519', windows=(30,), end_date='2026-09-30')
+        narrow = api.deviation('600519', windows=(10,), end_date='2026-09-29', reset_date='2026-09-24')
+    assert narrow == expected
+    assert len([call for call in state['calls'] if call[0] == 'daily' and call[2] == 'index']) == 1
+    assert len([call for call in state['calls'] if call[0] == 'calendar']) == 2
+
+
+def test_deviation_batch_cache_is_scoped_to_api_instance(monkeypatch):
+    state = serve(monkeypatch)
+    api, other = FinchX().regulation, FinchX().regulation
+    with api.deviation_batch():
+        api.deviation('600519', windows=(10,), end_date='2026-09-30')
+        other.deviation('600519', windows=(10,), end_date='2026-09-30')
+    assert len([call for call in state['calls'] if call[0] == 'daily' and call[2] == 'index']) == 2
+    assert len([call for call in state['calls'] if call[0] == 'calendar']) == 4
+
+
+def test_deviation_batch_reuses_latest_history_across_weekend_end_date(monkeypatch):
+    from finchx.sources.tencent import deviation as source
+
+    state = serve(monkeypatch)
+    monkeypatch.setattr(source, '_now', lambda: datetime.fromisoformat('2026-10-12T08:30:00+08:00'))
+    state['calendar_change'] = lambda rows: [
+        row.update(is_trading_day=False) for row in rows
+        if row['date'] in {'2026-10-09', '2026-10-10', '2026-10-11'}
+    ]
+    api = FinchX().regulation
+    with api.deviation_batch():
+        first = api.deviation('600519', windows=(10,), end_date='2026-10-10')
+        state['index_quote']['price'] = 105
+        second = api.deviation('600519', windows=(10,), end_date='2026-10-10')
+        assert len([call for call in state['calls'] if call[0] == 'quote']) == 6
+        assert len([call for call in state['calls'] if call[0] == 'daily' and call[2] == 'index']) == 1
+        monkeypatch.setattr(source, '_now', lambda: datetime.fromisoformat('2026-10-12T16:30:00+08:00'))
+        state['index_quote']['time'] = '2026-10-12T16:15:00+08:00'
+        state['index'][-1]['close'] = 107
+        historical = api.deviation('600519', windows=(10,), end_date='2026-10-08')
+    assert first['windows'][0]['benchmark_level'] == 100
+    assert second['windows'][0]['benchmark_level'] == 105
+    assert historical['windows'][0]['benchmark_level'] == 107
+    assert len([call for call in state['calls'] if call[0] == 'daily' and call[2] == 'index']) == 2
+
+
+def test_deviation_batch_does_not_cache_incomplete_index_history(monkeypatch):
+    state = serve(monkeypatch)
+    api = FinchX().regulation
+    state['index'] = [row for row in state['index'] if row['date'] != '2026-09-30']
+    with api.deviation_batch():
+        with pytest.raises(SourceError):
+            api.deviation('600519', windows=(10,), end_date='2026-09-30')
+        state['index'].append({'date': '2026-09-30', 'close': 100})
+        result = api.deviation('600519', windows=(10,), end_date='2026-09-30')
+    assert_shape(result)
+    assert len([call for call in state['calls'] if call[0] == 'daily' and call[2] == 'index']) == 2
 
 
 def assert_shape(result):

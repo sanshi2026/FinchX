@@ -1,7 +1,9 @@
 """同花顺 HXKline 日线来源的身份、请求与返回字段测试。"""
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import inspect
+from threading import Barrier, Lock
 from urllib.parse import parse_qs, urlparse
 
 import pytest
@@ -100,6 +102,74 @@ def test_index_alias_and_board_kind_select_source_identity(monkeypatch):
         rows = FinchX().market.ohlcv(board_code, "2026-11-10", "2026-11-10", kind="index", source="tonghuashun")
         assert rows[0]["amount"] == 123840608000.0
         assert posts[0][1]["data"]["code_list"] == [{"codes": [board_code], "market": "48"}]
+
+
+def test_index_identity_is_cached_per_client_and_beijing_day(monkeypatch):
+    gets, posts = install(
+        monkeypatch,
+        info=dictionary("000001", hq_code="1A0001", label="沪指", market="16"),
+        documents=[quote_document("1A0001", "16", []) for _ in range(4)],
+    )
+    client = FinchX()
+    stamp = datetime.fromisoformat("2026-11-10T23:59:59+08:00")
+
+    class Clock:
+        @staticmethod
+        def now(tz):
+            return stamp.astimezone(tz)
+
+    monkeypatch.setattr("finchx.api.market.datetime", Clock)
+    for _ in range(2):
+        client.market.ohlcv("000001", "2026-11-10", "2026-11-10", kind="index", source="tonghuashun")
+    assert len(gets) == 1 and len(posts) == 2
+    stamp += timedelta(seconds=1)
+    client.market.ohlcv("000001", "2026-11-10", "2026-11-10", kind="index", source="tonghuashun")
+    assert len(gets) == 2 and len(posts) == 3
+    FinchX().market.ohlcv("000001", "2026-11-10", "2026-11-10", kind="index", source="tonghuashun")
+    assert len(gets) == 3 and len(posts) == 4
+
+
+def test_concurrent_cold_index_mapping_is_shared_and_other_code_is_independent(monkeypatch):
+    workers, lookups, guard = Barrier(3), Barrier(2), Lock()
+    gets, posts = [], []
+
+    def get_json(url, **kwargs):
+        code = parse_qs(urlparse(url).query)["query"][0]
+        with guard:
+            gets.append(code)
+        lookups.wait(timeout=5)
+        return dictionary(code, hq_code={"000001": "1A0001", "000688": "1B0688"}[code], label="沪指")
+
+    def post_json(url, **kwargs):
+        query = kwargs["data"]["code_list"][0]
+        code = query["codes"][0]
+        with guard:
+            posts.append(code)
+        return quote_document(code, query["market"], [])
+
+    monkeypatch.setattr(klines, "get_json", get_json)
+    monkeypatch.setattr(klines, "post_json", post_json)
+    client = FinchX()
+
+    def call(code):
+        workers.wait(timeout=5)
+        return client.market.ohlcv(code, "2026-11-10", "2026-11-10", kind="index", source="tonghuashun")
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        assert list(pool.map(call, ("000001", "000001", "000688"))) == [[], [], []]
+    assert sorted(gets) == ["000001", "000688"]
+    assert sorted(posts) == ["1A0001", "1A0001", "1B0688"]
+
+
+def test_failed_index_mapping_is_not_cached(monkeypatch):
+    info = {"status_code": 1}
+    gets, posts = install(monkeypatch, info=info, documents=[quote_document("1A0001", "16", [])])
+    client = FinchX()
+    with pytest.raises(SourceError):
+        client.market.ohlcv("000001", "2026-11-10", "2026-11-10", kind="index", source="tonghuashun")
+    info.update(dictionary("000001", hq_code="1A0001", label="沪指", market="16"))
+    assert client.market.ohlcv("000001", "2026-11-10", "2026-11-10", kind="index", source="tonghuashun") == []
+    assert len(gets) == 2 and len(posts) == 1
 
 
 def test_dynamic_data_fields_dates_and_negative_adjusted_prices(monkeypatch):

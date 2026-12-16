@@ -1,9 +1,14 @@
 """监管信息接口。"""
 
+from contextlib import contextmanager
+from contextvars import ContextVar
+
 from finchx._common.proxy import bind_api
+from finchx.api.reference import ReferenceAPI
 from finchx.sources.eastmoney import regulation
 from finchx.sources.tencent import deviation as deviation_source
-from finchx.api.reference import ReferenceAPI
+
+_DEVIATION_BATCH = ContextVar("finchx_deviation_batch", default=None)
 
 
 @bind_api
@@ -36,7 +41,22 @@ class RegulationAPI:
     def deviation(self, code: str, windows=(10, 30), end_date: str | None = None,
                   *, reset_date: str | None = None) -> dict:
         """计算当日及次一交易日的最大偏离，并沿用同一区间基准计算触发价。"""
+        reference = ReferenceAPI(timeout=self._timeout)
+        batch = _DEVIATION_BATCH.get()
+        index_history = None
+        if batch is not None and batch[0] is self:
+            _, calendar_cache, index_history = batch
+            reference._calendar_cache = calendar_cache
         return deviation_source.deviation(
             code, windows, end_date, reset_date=reset_date, timeout=self._timeout,
-            calendar=ReferenceAPI(timeout=self._timeout).trading_calendar,
+            calendar=reference.trading_calendar, index_history=index_history,
         )
+
+    @contextmanager
+    def deviation_batch(self):
+        """在一轮偏离值计算中复用交易日历和基准指数历史日线。"""
+        token = _DEVIATION_BATCH.set((self, {}, {}))
+        try:
+            yield self
+        finally:
+            _DEVIATION_BATCH.reset(token)

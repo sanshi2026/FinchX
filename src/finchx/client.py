@@ -20,7 +20,7 @@ from finchx.api.iwencai import IwencaiAPI
 
 
 class FinchX:
-    """每次调用直接取数；timeout 为每次 HTTP 请求的超时秒数。"""
+    """FinchX 数据客户端，timeout 为每次 HTTP 请求的超时秒数。"""
 
     def __init__(self, timeout: float = 15.0, *, use_proxy: bool = True) -> None:
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):

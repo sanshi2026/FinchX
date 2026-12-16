@@ -205,6 +205,7 @@ def deviation(
     end_date: str | None = None, *, timeout: float,
     calendar: Callable[..., list[dict]],
     reset_date: str | None = None,
+    index_history: dict[str, dict[date, Decimal]] | None = None,
 ) -> dict:
     """一次调用取齐必要价格；缺口推定须有真实锚点，损坏仍整次失败。"""
     symbol = resolve_code(code, allow_bse=True)
@@ -288,9 +289,17 @@ def deviation(
         code, history_start, observed, "qfq", timeout=seconds, **({"allow_bse": True} if code.startswith("920") else {}),
     )
     stock = _prices(stock_rows, "stock", history_start, observed, trading_dates)
-    benchmark = _prices(klines.ohlcv(
-        benchmark_code, history_start, observed, kind="index", timeout=seconds, **({"allow_bse": True} if code.startswith("920") else {}),
-    ), "benchmark", history_start, observed, trading_dates)
+    cached = index_history.get(benchmark_code) if index_history is not None else None
+    history_days = [day for day in required if not live or day < observed] if index_history is not None else []
+    if cached is not None and all(day in cached for day in history_days):
+        benchmark = {day: cached[day] for day in history_days}
+    else:
+        benchmark = _prices(klines.ohlcv(
+            benchmark_code, history_start, observed, kind="index", timeout=seconds, **({"allow_bse": True} if code.startswith("920") else {}),
+        ), "benchmark", history_start, observed, trading_dates)
+        if index_history is not None and all(day in benchmark for day in history_days):
+            # 观察日可能仍在交易，最新点位由本次快照提供。
+            index_history.setdefault(benchmark_code, {}).update((day, benchmark[day]) for day in history_days)
     # 原请求边界可能落在停牌段里；最多一次扩至同份日历已验证的边界。
     # 扩取后整份替换，并采用该份实际口径，避免拼接不同价格尺度。
     if history_start not in stock or live and actual_adjustment == "qfq" and not any(day < observed for day in stock):

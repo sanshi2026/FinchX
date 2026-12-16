@@ -56,6 +56,7 @@
   - [`fx.regulation.severe_predictions`](#api-regulation-severe_predictions)
   - [`fx.regulation.abnormal_counts`](#api-regulation-abnormal_counts)
   - [`fx.regulation.deviation`](#api-regulation-deviation)
+  - [`fx.regulation.deviation_batch`](#api-regulation-deviation_batch)
 
 - [热榜](#hotlist-data)
   - [`fx.hotlist.stocks`](#api-hotlist-stocks)
@@ -104,7 +105,7 @@
 
 数字缺失为 Python `None`（JSON `null`），有效 `0` 保留；可选列表缺失为 `None`，明确为空时为 `[]`。百分数字段的 `1.23` 表示 `1.23%`，其他单位及币种见字段说明。
 
-`FinchX(timeout=15.0)` 设置每次 HTTP 请求的超时秒数，须为有限正数 `int` 或 `float`；整数参数及 timeout 均不接受布尔值。每次调用重新取数，不缓存；Cookie、API Key 与 SESSION 仅用于当次调用。
+`FinchX(timeout=15.0)` 设置每次 HTTP 请求的超时秒数，须为有限正数 `int` 或 `float`；整数参数及 timeout 均不接受布尔值。数据复用范围见各接口说明。Cookie、API Key 与 SESSION 仅用于当次调用。
 
 `FinchX(use_proxy=False)` 使该实例的 HTTP 请求忽略系统和环境代理；默认 `use_proxy=True` 保持原有代理行为。韭研公社的浏览器复盘接口使用各自浏览器的网络设置。
 
@@ -624,6 +625,8 @@ fx.market.quote_snapshot(code="600519", kind="stock")
 | `source` | `str` | 可选，仅限关键字 | `"tencent"` | `"tencent"` 保持原腾讯行为；`"tonghuashun"` 使用同花顺 HXKline，并按字典解析市场身份，不自动回退到其他来源。 |
 
 `kind="index"` 配合同花顺来源时，也可读取字典归类为板块的日线，例如 `883902`；股票与指数别名按字典返回的精确身份区分。同花顺将三种复权选项映射到其对应口径，来源失败时抛出 `SourceError`，不会自动回退。
+
+同花顺指数代码和市场映射在同一 `FinchX` 客户端内按北京时间自然日复用，跨日重新查询。仅缓存成功确认的映射，支持同一客户端的多线程调用。每次调用都向来源读取日线。
 
 `source="tencent"` 请求 `"qfq"` 时，仅在同份来源响应完全缺少 `qfqday` 键且提供合法 `day` 序列时，返回该不复权日线，近似当作无需复权，并在整次成功后发出一条标准中文 `UserWarning`。不检查分红或除权，也不追加其他来源请求。已存在但为空的 `qfqday` 保持空结果；None、非法类型或损坏序列明确失败，不回退。后复权不回退；多页实际复权口径不一致时整次失败，返回行不增加口径字段。
 
@@ -2988,6 +2991,8 @@ fx.regulation.abnormal_counts()
 
 偏离值计算先读取所需历史至截止日所在月的月末。未找到下一交易日时按月追加，最多搜索至截止日后 45 天。每段查询沿用基础工具的日历回退规则。
 
+连续计算多只股票时，可用 [`fx.regulation.deviation_batch()`](#api-regulation-deviation_batch) 复用共同的数据。
+
 **参数**
 
 | 参数 | 类型 | 是否必需 | 默认值 | 说明 |
@@ -3168,6 +3173,27 @@ fx.regulation.deviation(
 计算依据为沪深交易规则中的累计偏离值公式及复牌日起重新计算的规定：[上交所交易规则第 5.4.2、5.4.3 条](https://www.sse.com.cn/lawandrules/sselawsrules2025/fund/trading/c/c_20260424_10817739.shtml)、[深交所交易规则第 5.4.3、5.4.5 条](https://docs.static.szse.cn/www/lawrules/rule/trade/W020260424690713155663.pdf)。不同基准日期是以复牌日为区间首日的计算推导；日线缺口是否确为停牌尚未由停牌公告核实。
 
 本接口只提供 current、next_session 上行模型，不包含下行触发价、普通异动累计次数或公告自动清零规则，结果不代表交易所监管认定或停牌结论。日历回退沿用基础工具规则。
+
+<a id="api-regulation-deviation_batch"></a>
+### `fx.regulation.deviation_batch`
+
+用 `with` 为同一客户端开启一轮偏离值计算。范围内的 `deviation()` 调用共用已成功获取的交易日历和腾讯基准指数历史日线。查询区间已经完整覆盖时，按本次所需区间取用。每只股票可以分别指定 `windows`、`end_date` 和 `reset_date`。
+
+个股日线、个股实时行情和基准指数实时行情按每次计算获取。每只股票单独返回结果、发出警告或抛出异常。需要一只失败后继续计算时，可在循环内处理异常。每次进入 `with` 都开启独立批次，退出时释放缓存。
+
+```python
+from finchx import FinchX, FinchXError
+
+fx = FinchX()
+with fx.regulation.deviation_batch():
+    for code in ("600519", "600036"):
+        try:
+            result = fx.regulation.deviation(code, windows=(10, 30))
+        except (FinchXError, ValueError) as error:
+            print(code, error)
+            continue
+        print(result)
+```
 
 <a id="hotlist-data"></a>
 ## 热榜

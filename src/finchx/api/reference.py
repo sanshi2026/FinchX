@@ -20,6 +20,7 @@ class ReferenceAPI:
 
     def __init__(self, *, timeout: float) -> None:
         self._timeout = timeout
+        self._calendar_cache: dict[str | None, dict[str, dict[str, str | bool]]] | None = None
 
     def pdf_text(self, url: str) -> dict:
         """读取 PDF 原生书签及全部页面文字层。"""
@@ -43,20 +44,32 @@ class ReferenceAPI:
             return pmc.trading_calendar(start, end)
         if source == "szse":
             return szse.trading_calendar(start, end, timeout=self._timeout)
-        try:
-            return szse.trading_calendar(start, end, timeout=self._timeout)
-        except SourceError as primary_error:
+        cache = self._calendar_cache
+        cached = None
+        if cache:
+            days = [date.fromordinal(day).isoformat() for day in range(start.toordinal(), end.toordinal() + 1)]
+            for message, known in cache.items():
+                if all(day in known for day in days):
+                    cached = ([known[day] for day in days], message)
+                    break
+        if cached is None:
+            message = None
             try:
-                rows = pmc.trading_calendar(start, end)
-            except SourceError as fallback_error:
-                raise FinchXError(
-                    f"交易日历的两个来源均失败：{primary_error}；{fallback_error}",
-                    errors=(primary_error, fallback_error),
-                ) from fallback_error
-            warnings.warn(
-                "交易日历整段请求已改用 pandas_market_calendars 的 SSE 离线日历；"
-                f"主来源失败原因：{primary_error}",
-                UserWarning,
-                stacklevel=warning_stacklevel(2),
-            )
-            return rows
+                rows = szse.trading_calendar(start, end, timeout=self._timeout)
+            except SourceError as primary_error:
+                try:
+                    rows = pmc.trading_calendar(start, end)
+                except SourceError as fallback_error:
+                    raise FinchXError(
+                        f"交易日历的两个来源均失败：{primary_error}；{fallback_error}",
+                        errors=(primary_error, fallback_error),
+                    ) from fallback_error
+                message = ("交易日历整段请求已改用 pandas_market_calendars 的 SSE 离线日历；"
+                           f"主来源失败原因：{primary_error}")
+        else:
+            rows, message = cached
+        if message is not None:
+            warnings.warn(message, UserWarning, stacklevel=warning_stacklevel(2))
+        if cache is not None and cached is None:
+            cache.setdefault(message, {}).update((row["date"], row) for row in rows)
+        return rows

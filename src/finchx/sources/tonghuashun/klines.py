@@ -3,7 +3,7 @@
 from datetime import date, datetime, timedelta, timezone
 import re
 from urllib.parse import urlencode
-from typing import Any
+from typing import Any, Callable
 
 from finchx._common.convert import parse_date_parameter, to_decimal, to_number, validate_timeout
 from finchx._common.errors import SourceError
@@ -178,6 +178,7 @@ def _response_rows(document: Any, code: str, market: str, *, empty_ok: bool = Fa
 def ohlcv(
     code: str, start_date: date | str, end_date: date | str, adjustment: str | None = None,
     *, kind: str = "stock", timeout: float,
+    _index_identity_resolver: Callable[[str, float], tuple[str, str]] | None = None,
 ) -> list[dict[str, Any]]:
     """使用行情字典确认唯一身份后读取首尾包含的日线。"""
     if not isinstance(code, str) or not _CODE.fullmatch(code):
@@ -193,7 +194,10 @@ def ohlcv(
     if kind == "index" and adjustment is not None:
         raise ValueError("指数日 K 线 adjustment 必须为 None")
     seconds = validate_timeout(timeout)
-    hq_code, market = _identity(code, kind, timeout=seconds)
+    if kind == "index" and _index_identity_resolver is not None:
+        hq_code, market = _index_identity_resolver(code, seconds)
+    else:
+        hq_code, market = _identity(code, kind, timeout=seconds)
     begin_time, end_time = _day_ms(start), _day_ms(end)
     document = _request(hq_code, market, begin_time, end_time, _ADJUSTMENTS[adjustment], timeout=seconds)
     rows, ambiguous_empty = _response_rows(document, hq_code, market, empty_ok=True)

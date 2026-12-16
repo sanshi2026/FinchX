@@ -1,7 +1,9 @@
 """市场行情接口。"""
 
 
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
+from threading import Lock
+from weakref import WeakKeyDictionary
 
 from finchx._common.proxy import bind_api
 from finchx.sources.aigupiao import consecutive, sentiment
@@ -10,6 +12,11 @@ from finchx.sources.tencent import intraday, klines, quote
 from finchx.sources.tencent import market as tencent
 from finchx.sources.tonghuashun import klines as tonghuashun_klines
 
+_BEIJING = timezone(timedelta(hours=8))
+# 按实例保留进程内缓存，客户端序列化只带自身配置。
+_THS_INDEX_CACHES = WeakKeyDictionary()
+_THS_INDEX_CACHE_GUARD = Lock()
+
 
 @bind_api
 class MarketAPI:
@@ -17,6 +24,23 @@ class MarketAPI:
 
     def __init__(self, *, timeout: float) -> None:
         self._timeout = timeout
+
+    def _tonghuashun_index_identity(self, code: str, timeout: float) -> tuple[str, str]:
+        with _THS_INDEX_CACHE_GUARD:
+            day = datetime.now(_BEIJING).date()
+            cache = _THS_INDEX_CACHES.get(self)
+            if cache is None or cache[0] != day:
+                cache = _THS_INDEX_CACHES[self] = (day, {}, {})
+            _, mappings, locks = cache
+            lock = locks.get(code)
+            if lock is None:
+                lock = locks[code] = Lock()
+        with lock:
+            identity = mappings.get(code)
+            if identity is None:
+                identity = tonghuashun_klines._identity(code, "index", timeout=timeout)
+                mappings[code] = identity
+            return identity
 
     def all_quotes(self) -> list[dict[str, str | float | int | None]]:
         """每次读取腾讯完整 A 股行情，直接返回业务字段。"""
@@ -51,6 +75,7 @@ class MarketAPI:
         if source == "tonghuashun":
             return tonghuashun_klines.ohlcv(
                 code, start_date, end_date, adjustment, kind=kind, timeout=self._timeout,
+                _index_identity_resolver=self._tonghuashun_index_identity,
             )
         return klines.ohlcv(code, start_date, end_date, adjustment, kind=kind, timeout=self._timeout)
 

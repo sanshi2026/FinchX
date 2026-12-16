@@ -16,6 +16,7 @@ from finchx import FinchX, FinchXError, SourceError
 from finchx._common import http
 from finchx.sources.pandas_market_calendars import calendar as pmc
 from finchx.sources.szse import calendar as szse
+from finchx.api.reference import ReferenceAPI
 
 
 def month_payload(year, month):
@@ -69,6 +70,28 @@ def test_reversed_range(official):
     with pytest.raises(ValueError, match="不得晚于"):
         FinchX().reference.trading_calendar("2024-03-01", "2024-02-29")
     assert official == []
+
+
+def test_deviation_batch_calendar_cache_repeats_fallback_warning(monkeypatch):
+    calls = []
+
+    def primary(start, end, *, timeout):
+        calls.append((start, end))
+        raise SourceError("szse", "模拟主源失败")
+
+    def fallback(start, end):
+        return [{"date": start.replace(day=day).isoformat(), "is_trading_day": True}
+                for day in range(start.day, end.day + 1)]
+
+    monkeypatch.setattr(szse, "trading_calendar", primary)
+    monkeypatch.setattr(pmc, "trading_calendar", fallback)
+    reference = ReferenceAPI(timeout=15)
+    reference._calendar_cache = {}
+    for first, last in ((1, 2), (3, 4), (2, 3)):
+        start, end = date(2024, 2, first), date(2024, 2, last)
+        with pytest.warns(UserWarning, match="主来源失败原因"):
+            assert reference.trading_calendar(start, end) == fallback(start, end)
+    assert len(calls) == 2
 
 
 @pytest.mark.parametrize("timeout", [True, None, "15", 0, -1, float("inf"), float("nan"), 10**1000])
